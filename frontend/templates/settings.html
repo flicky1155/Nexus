@@ -1,0 +1,203 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Settings</h1>
+    <p class="page-subtitle">Configure your Nexus system</p>
+  </div>
+</div>
+
+{% if message %}
+<div class="alert alert-success">{{ message }}</div>
+{% endif %}
+
+<div class="settings-container">
+  
+  <a href="{{ url_for('settings_behavior') }}" class="settings-card">
+    <div class="settings-card-header">
+      <div class="settings-card-icon">📋</div>
+      <div>
+        <h2 class="settings-card-title">Session Behavior</h2>
+        <p class="settings-card-desc">Session rules, strict mode, hardcore mode, and lockout times</p>
+      </div>
+      <div class="settings-card-arrow">→</div>
+    </div>
+  </a>
+
+  <a href="{{ url_for('settings_voice') }}" class="settings-card">
+    <div class="settings-card-header">
+      <div class="settings-card-icon">🎤</div>
+      <div>
+        <h2 class="settings-card-title">Voice Assistant</h2>
+        <p class="settings-card-desc">Voice types, personas, and announcement settings</p>
+      </div>
+      <div class="settings-card-arrow">→</div>
+    </div>
+  </a>
+
+  <a href="{{ url_for('settings_focus') }}" class="settings-card">
+    <div class="settings-card-header">
+      <div class="settings-card-icon">👁️</div>
+      <div>
+        <h2 class="settings-card-title">Focus Mode</h2>
+        <p class="settings-card-desc">Head tracking, user bounds, and detection settings</p>
+      </div>
+      <div class="settings-card-arrow">→</div>
+    </div>
+  </a>
+
+  <div class="settings-card" onclick="toggleCard('esp32')">
+    <div class="settings-card-header">
+      <div class="settings-card-icon">🔒</div>
+      <div>
+        <h2 class="settings-card-title">ESP32 Lock Controller</h2>
+        <p class="settings-card-desc">Hardware lock configuration</p>
+      </div>
+      <div class="settings-card-arrow" id="arrow-esp32">▼</div>
+    </div>
+    <div class="settings-card-content" id="content-esp32" style="display: none;">
+      <form method="post" style="margin-top: 16px;">
+        <div class="form-row">
+          <label class="form-label" for="esp32_url">ESP32 base URL</label>
+          <input type="text" id="esp32_url" name="esp32_url" class="input"
+                 value="{{ config.esp32_url or '' }}" placeholder="http://192.168.1.50">
+          <p class="form-help">Nexus will call /lock and /unlock?secs=&lt;n&gt; on this device</p>
+        </div>
+        <div class="form-row">
+          <label class="form-label" for="unlock_pulse_sec">Unlock pulse (seconds)</label>
+          <input type="number" id="unlock_pulse_sec" name="unlock_pulse_sec" class="input"
+                 min="1" max="120" value="{{ config.unlock_pulse_sec or 30 }}">
+        </div>
+        <div class="button-row">
+          <button type="submit" class="btn btn-success">Save settings</button>
+          <button type="button" id="btn-test-lock" class="btn btn-danger">Test lock</button>
+          <button type="button" id="btn-test-unlock" class="btn btn-warning">Test unlock</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+</div>
+
+<style>
+.settings-container {
+  max-width: 800px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.settings-card {
+  background: linear-gradient(135deg, rgba(139, 92, 246, 0.08) 0%, rgba(15, 23, 42, 0.95) 50%);
+  border-radius: var(--radius-xl);
+  border: 1px solid rgba(139, 92, 246, 0.3);
+  overflow: hidden;
+  transition: all 0.3s ease;
+  cursor: pointer;
+  text-decoration: none;
+  color: inherit;
+  display: block;
+}
+
+.settings-card:hover {
+  border-color: rgba(139, 92, 246, 0.6);
+  box-shadow: 0 8px 30px rgba(139, 92, 246, 0.2);
+  transform: translateY(-2px);
+}
+
+.settings-card-header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 20px 24px;
+}
+
+.settings-card-icon {
+  font-size: 32px;
+  flex-shrink: 0;
+  width: 48px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(139, 92, 246, 0.15);
+  border-radius: 12px;
+}
+
+.settings-card-header > div:nth-child(2) {
+  flex: 1;
+}
+
+.settings-card-title {
+  margin: 0 0 4px 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.settings-card-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.settings-card-arrow {
+  font-size: 24px;
+  color: rgba(139, 92, 246, 0.8);
+  transition: transform 0.3s ease;
+  flex-shrink: 0;
+}
+
+.settings-card-arrow.rotated {
+  transform: rotate(180deg);
+}
+
+.settings-card-content {
+  padding: 0 24px 20px 24px;
+  border-top: 1px solid rgba(139, 92, 246, 0.2);
+}
+</style>
+
+<script>
+function toggleCard(cardId) {
+  const content = document.getElementById('content-' + cardId);
+  const arrow = document.getElementById('arrow-' + cardId);
+  
+  if (content.style.display === 'none') {
+    content.style.display = 'block';
+    arrow.classList.add('rotated');
+  } else {
+    content.style.display = 'none';
+    arrow.classList.remove('rotated');
+  }
+  event.stopPropagation();
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  document.querySelectorAll('.settings-card-content').forEach(content => {
+    content.addEventListener('click', (e) => e.stopPropagation());
+  });
+  
+  const btnLock = document.getElementById("btn-test-lock");
+  const btnUnlock = document.getElementById("btn-test-unlock");
+  
+  if (btnLock) {
+    btnLock.addEventListener("click", async () => {
+      const res = await fetch("/test_lock", { method: "POST" });
+      const data = await res.json();
+      alert(data.ok ? "Lock sent!" : "Lock failed");
+    });
+  }
+  
+  if (btnUnlock) {
+    btnUnlock.addEventListener("click", async () => {
+      const res = await fetch("/test_unlock", { method: "POST" });
+      const data = await res.json();
+      alert(data.ok ? "Unlock sent!" : "Unlock failed");
+    });
+  }
+});
+</script>
+{% endblock %}

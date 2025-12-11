@@ -1,0 +1,59 @@
+# Sensitive files
+.secret_key
+*.key
+*.pem
+*.crt
+
+# Database
+nexus.db
+*.db
+*.sqlite
+*.sqlite3
+
+# Session data
+session_state.json
+
+# Virtual environment
+venv/
+env/
+ENV/
+.venv
+
+# Backups
+backups/
+*.backup
+*.bak
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+dist/
+build/
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+logs/
+
+# Node (if applicable)
+node_modules/
+npm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db

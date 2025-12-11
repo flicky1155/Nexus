@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Login{% endblock %}
+
+{% block content %}
+<div class="auth-wrapper">
+  <div class="card auth-card">
+    <h1 class="auth-title">Welcome back</h1>
+    <p class="page-subtitle">Sign in with your username or email.</p>
+
+    {% if error %}
+      <div class="error-box">{{ error }}</div>
+    {% endif %}
+
+    <form method="post">
+      <div class="form-row">
+        <label class="form-label" for="username">Username or email</label>
+        <input class="input" type="text" name="username" id="username" value="{{ username or '' }}" required>
+      </div>
+      <div class="form-row">
+        <label class="form-label" for="password">Password</label>
+        <input class="input" type="password" name="password" id="password" required>
+      </div>
+      <div class="button-row">
+        <button type="submit" class="btn btn-primary">Login</button>
+        <a href="{{ url_for('signup') }}" class="btn btn-secondary">Create account</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

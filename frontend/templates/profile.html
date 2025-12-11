@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block title %}Profile{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Profile</h1>
+    <p class="page-subtitle">Update your role, avatar, and password.</p>
+  </div>
+</div>
+
+<div class="profile-grid">
+  <div class="card">
+    <h2 class="card-title">Account details</h2>
+
+    {% if message %}
+      <div class="message-box">{{ message }}</div>
+    {% endif %}
+    {% if error %}
+      <div class="error-box">{{ error }}</div>
+    {% endif %}
+
+    <form method="post" enctype="multipart/form-data">
+      <div class="form-row">
+        <label class="form-label">Username</label>
+        <input class="input" type="text" value="{{ user.username }}" disabled>
+      </div>
+
+      <div class="form-row">
+        <label class="form-label">Email</label>
+        <input class="input" type="email" value="{{ user.email }}" disabled>
+      </div>
+
+      <div class="form-row">
+        <label class="form-label" for="role">Role</label>
+        <select name="role" id="role">
+          <option value="sub" {% if user.role == 'sub' %}selected{% endif %}>Sub</option>
+          <option value="master" {% if user.role == 'master' %}selected{% endif %}>Master</option>
+          <option value="mistress" {% if user.role == 'mistress' %}selected{% endif %}>Mistress</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <label class="form-label" for="location">Location</label>
+        <input class="input" type="text" id="location" name="location"
+               value="{{ user.location or '' }}" placeholder="e.g. London, UK">
+      </div>
+
+      <div class="form-row">
+        <label class="form-label" for="timezone">Timezone</label>
+        <select id="timezone" name="timezone">
+          <option value="">Select timezone…</option>
+          <option value="Europe/London"
+            {% if user.timezone == 'Europe/London' %}selected{% endif %}>
+            Europe/London (UK)
+          </option>
+          <option value="Europe/Paris"
+            {% if user.timezone == 'Europe/Paris' %}selected{% endif %}>
+            Europe/Paris
+          </option>
+          <option value="Europe/Berlin"
+            {% if user.timezone == 'Europe/Berlin' %}selected{% endif %}>
+            Europe/Berlin
+          </option>
+          <option value="America/New_York"
+            {% if user.timezone == 'America/New_York' %}selected{% endif %}>
+            America/New_York
+          </option>
+          <option value="America/Los_Angeles"
+            {% if user.timezone == 'America/Los_Angeles' %}selected{% endif %}>
+            America/Los_Angeles
+          </option>
+          <option value="Asia/Tokyo"
+            {% if user.timezone == 'Asia/Tokyo' %}selected{% endif %}>
+            Asia/Tokyo
+          </option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <label class="form-label" for="avatar">Avatar</label>
+        <div class="avatar-preview">
+          {% if user.avatar_filename %}
+            <img src="{{ url_for('static', filename='avatars/' ~ user.avatar_filename) }}" alt="Avatar">
+          {% else %}
+            <div class="nav-avatar nav-avatar-initials">
+              {{ user.username[0]|upper }}
+            </div>
+          {% endif %}
+          <input class="input" type="file" id="avatar" name="avatar" accept="image/*">
+        </div>
+        <p class="form-help">Max 5MB. JPG, PNG, WebP. Will be cropped square.</p>
+      </div>
+
+      <div class="button-row">
+        <button type="submit" class="btn btn-secondary">Save profile</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title">Change password</h2>
+
+    <form method="post">
+      <input type="hidden" name="action" value="change_password">
+
+      <div class="form-row">
+        <label class="form-label" for="current_password">Current password</label>
+        <input class="input" type="password" id="current_password" name="current_password" required>
+      </div>
+
+      <div class="form-row">
+        <label class="form-label" for="new_password">New password</label>
+        <input class="input" type="password" id="new_password" name="new_password" required>
+      </div>
+
+      <div class="form-row">
+        <label class="form-label" for="new_password2">Confirm new password</label>
+        <input class="input" type="password" id="new_password2" name="new_password2" required>
+      </div>
+
+      <p class="form-help">
+        Minimum 8 characters, with uppercase, lowercase and numbers.
+      </p>
+
+      <div class="button-row">
+        <button type="submit" class="btn btn-danger">Update password</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

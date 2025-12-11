@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}Nexus{% endblock %} · Nexus</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-left">
+    <div class="brand">
+      <span class="brand-mark">N</span>
+      <span class="brand-text">Nexus</span>
+    </div>
+    {% if g.user %}
+    <nav class="nav-links">
+      <a href="{{ url_for('index') }}" class="nav-link {% if request.endpoint == 'index' %}active{% endif %}">Session</a>
+      <a href="{{ url_for('settings_page') }}" class="nav-link {% if request.endpoint in ['settings_page', 'settings_behavior'] %}active{% endif %}">Settings</a>
+      {% if g.user.is_admin %}
+      <a href="{{ url_for('admin_users') }}" class="nav-link {% if request.endpoint == 'admin_users' %}active{% endif %}">Admin</a>
+      {% endif %}
+    </nav>
+    {% endif %}
+  </div>
+  <div class="topbar-right">
+    {% if g.user %}
+      <a href="{{ url_for('profile_page') }}" class="nav-user-link">
+        {% if g.user['avatar_filename'] %}
+          <img src="{{ url_for('static', filename='avatars/' ~ g.user['avatar_filename']) }}"
+               class="nav-avatar" alt="Avatar">
+        {% else %}
+          <div class="nav-avatar nav-avatar-initials">
+            {{ g.user['username'][0]|upper }}
+          </div>
+        {% endif %}
+        <span class="nav-username">{{ g.user['username'] }}</span>
+      </a>
+      <a href="{{ url_for('logout') }}" class="btn btn-logout">Logout</a>
+    {% else %}
+      <a href="{{ url_for('login') }}" class="btn btn-primary">Login</a>
+    {% endif %}
+  </div>
+</header>
+
+<main class="page-main">
+  {% block content %}{% endblock %}
+</main>
+
+</body>
+</html>

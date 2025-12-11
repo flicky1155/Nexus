@@ -1,0 +1,4 @@
+{
+  "esp32_url": "http://192.168.230.21",
+  "unlock_pulse_sec": 30
+}

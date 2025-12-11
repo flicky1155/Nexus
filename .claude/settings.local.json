@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(systemctl list-units:*)",
+      "Bash(ss:*)",
+      "Bash(git --version:*)",
+      "Bash(gh:*)",
+      "Bash(apt update:*)",
+      "Bash(apt install:*)",
+      "Bash(git init:*)",
+      "Bash(git add:*)"
+    ]
+  }
+}

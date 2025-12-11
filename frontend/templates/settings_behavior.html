@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}Session Behavior{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Session Rules</h1>
+    <p class="page-subtitle">Configure session behavior and lockout times</p>
+  </div>
+  <div>
+    <a href="{{ url_for('settings_page') }}" class="btn btn-secondary">← Back to Settings</a>
+  </div>
+</div>
+
+{% if message %}
+<div class="alert alert-success">{{ message }}</div>
+{% endif %}
+
+<form method="POST" action="{{ url_for('settings_behavior') }}">
+  <input type="hidden" name="action" value="save_behavior">
+  
+  <div class="card" style="margin-bottom: 18px;">
+    <h2 class="card-title">Session Rules</h2>
+    
+    <div class="form-row">
+      <label class="checkbox-label">
+        <input type="checkbox" name="strict_mode" value="1" {% if behavior.strict_mode %}checked{% endif %}>
+        <span>Strict mode <span class="text-muted">(no abort, no changing rules mid-session)</span></span>
+      </label>
+    </div>
+    
+    <div class="form-row">
+      <label class="checkbox-label">
+        <input type="checkbox" name="hardcore_mode" value="1" {% if behavior.hardcore_mode %}checked{% endif %}>
+        <span>Hardcore mode <span class="text-muted">(harsher timing changes)</span></span>
+      </label>
+    </div>
+    
+    <div class="form-row">
+      <label class="checkbox-label">
+        <input type="checkbox" name="lockout_enabled" id="lockout_checkbox" value="1"
+               {% if behavior.lockout_time %}checked{% endif %}>
+        <span>Lockout until 
+          <input type="time" name="lockout_time" id="lockout_time" class="input input-inline" 
+                 value="{{ behavior.lockout_time or '07:00' }}"
+                 style="width: 100px; margin: 0 4px;">
+          <span class="text-muted">(if timer ends before this time, you remain locked)</span>
+        </span>
+      </label>
+    </div>
+  </div>
+
+  <div class="button-row">
+    <button type="submit" class="btn btn-success">Save session rules</button>
+  </div>
+</form>
+
+<style>
+.checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.checkbox-label input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+}
+
+.input-inline {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.text-muted {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+</style>
+
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const checkbox = document.getElementById('lockout_checkbox');
+  const timeInput = document.getElementById('lockout_time');
+  
+  function updateTimeInput() {
+    if (!checkbox.checked) {
+      timeInput.value = '';
+    }
+  }
+  
+  if (checkbox && timeInput) {
+    checkbox.addEventListener('change', updateTimeInput);
+  }
+});
+</script>
+{% endblock %}

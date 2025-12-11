@@ -1,0 +1,1066 @@
+import os
+import json
+import sqlite3
+import datetime
+import random
+import logging
+import secrets
+from threading import Lock
+from functools import wraps
+
+from flask import (
+    Flask,
+    render_template,
+    request,
+    redirect,
+    url_for,
+    session,
+    g,
+    jsonify,
+)
+import bcrypt
+from PIL import Image
+import requests
+
+# -------------------------------------------------------------------
+# Constants & paths
+# -------------------------------------------------------------------
+
+UTC = datetime.timezone.utc
+
+AVATAR_MAX_SIZE = 5 * 1024 * 1024  # 5MB
+AVATAR_DIMENSIONS = (256, 256)
+AVATAR_QUALITY = 80
+ESP32_TIMEOUT = 5
+MIN_PASSWORD_LENGTH = 8
+MAX_USERNAME_LENGTH = 30
+MAX_EMAIL_LENGTH = 100
+
+APP_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+DB_PATH = os.path.join(APP_ROOT, "nexus.db")
+SESSION_FILE = os.path.join(APP_ROOT, "session_state.json")
+CONFIG_FILE = os.path.join(APP_ROOT, "config.json")
+SECRET_FILE = os.path.join(APP_ROOT, ".secret_key")
+AVATAR_DIR = os.path.join(APP_ROOT, "frontend", "static", "avatars")
+
+os.makedirs(AVATAR_DIR, exist_ok=True)
+
+# Thread-safe session state
+session_lock = Lock()
+session_state = {}
+
+# -------------------------------------------------------------------
+# Logging
+# -------------------------------------------------------------------
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s - %(levelname)s - %(message)s",
+)
+logger = logging.getLogger("nexus")
+
+# -------------------------------------------------------------------
+# Flask app
+# -------------------------------------------------------------------
+
+app = Flask(
+    __name__,
+    static_folder="../frontend/static",
+    template_folder="../frontend/templates",
+)
+
+# Secret key management
+if os.path.exists(SECRET_FILE):
+    with open(SECRET_FILE, "r") as f:
+        app.secret_key = f.read().strip()
+    logger.info("Loaded existing secret key")
+else:
+    app.secret_key = secrets.token_hex(32)
+    with open(SECRET_FILE, "w") as f:
+        f.write(app.secret_key)
+    os.chmod(SECRET_FILE, 0o600)
+    logger.info("Generated new secret key")
+
+app.permanent_session_lifetime = datetime.timedelta(days=30)
+
+# -------------------------------------------------------------------
+# Config helpers
+# -------------------------------------------------------------------
+
+def load_config():
+    if not os.path.exists(CONFIG_FILE):
+        cfg = {
+            "esp32_url": "",
+            "unlock_pulse_sec": 30,
+        }
+        with open(CONFIG_FILE, "w") as f:
+            json.dump(cfg, f, indent=2)
+        return cfg
+    with open(CONFIG_FILE, "r") as f:
+        return json.load(f)
+
+
+def save_config(cfg):
+    with open(CONFIG_FILE, "w") as f:
+        json.dump(cfg, f, indent=2)
+
+
+config = load_config()
+
+# -------------------------------------------------------------------
+# Validation helpers
+# -------------------------------------------------------------------
+
+def is_valid_email(email: str) -> bool:
+    import re
+    pattern = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"
+    return bool(re.match(pattern, email)) and len(email) <= MAX_EMAIL_LENGTH
+
+
+def is_valid_username(username: str) -> bool:
+    import re
+    pattern = r"^[a-zA-Z0-9_-]+$"
+    return bool(re.match(pattern, username)) and 3 <= len(username) <= MAX_USERNAME_LENGTH
+
+
+def is_strong_password(password: str):
+    if len(password) < MIN_PASSWORD_LENGTH:
+        return False, f"Password must be at least {MIN_PASSWORD_LENGTH} characters."
+    has_upper = any(c.isupper() for c in password)
+    has_lower = any(c.islower() for c in password)
+    has_digit = any(c.isdigit() for c in password)
+    if not (has_upper and has_lower and has_digit):
+        return False, "Password must contain uppercase, lowercase, and numbers."
+    return True, ""
+
+# -------------------------------------------------------------------
+# DB helpers
+# -------------------------------------------------------------------
+
+def get_db():
+    if "db" not in g:
+        conn = sqlite3.connect(DB_PATH)
+        conn.row_factory = sqlite3.Row
+        g.db = conn
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(exc):
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+
+
+def init_db():
+    db = get_db()
+    db.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS users (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            email TEXT UNIQUE,
+            username TEXT UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'sub',
+            is_admin INTEGER NOT NULL DEFAULT 0,
+            is_super_admin INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT,
+            location TEXT,
+            timezone TEXT,
+            avatar_filename TEXT,
+            mfa_enabled INTEGER NOT NULL DEFAULT 0,
+            password_changed_at TEXT,
+            last_login_at TEXT,
+            profile_complete INTEGER NOT NULL DEFAULT 0,
+            failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+            locked_until TEXT
+        );
+        """
+    )
+    db.commit()
+
+    # Default super admin
+    cur = db.execute("SELECT id FROM users WHERE email = ?", ("support@flicky.uk",))
+    row = cur.fetchone()
+    if row is None:
+        random_password = secrets.token_urlsafe(16)
+        pw_hash = bcrypt.hashpw(
+            random_password.encode("utf-8"), bcrypt.gensalt()
+        ).decode("utf-8")
+        now = datetime.datetime.now(UTC).isoformat()
+
+        db.execute(
+            """
+            INSERT INTO users (
+                email, username, password_hash, role,
+                is_admin, is_super_admin, is_active,
+                created_at, password_changed_at, profile_complete
+            )
+            VALUES (?, ?, ?, 'mistress', 1, 1, 1, ?, ?, 1)
+            """,
+            ("support@flicky.uk", "support", pw_hash, now, now),
+        )
+        db.commit()
+
+        pw_file = os.path.join(APP_ROOT, "ADMIN_PASSWORD.txt")
+        with open(pw_file, "w") as f:
+            f.write("Super Admin Credentials\n")
+            f.write("=======================\n\n")
+            f.write("Email:    support@flicky.uk\n")
+            f.write(f"Password: {random_password}\n\n")
+            f.write("PLEASE CHANGE THIS PASSWORD AFTER FIRST LOGIN.\n")
+        os.chmod(pw_file, 0o600)
+        logger.warning("Created super admin account; password saved to ADMIN_PASSWORD.txt")
+
+# -------------------------------------------------------------------
+# Session JSON helpers
+# -------------------------------------------------------------------
+
+def reset_session():
+    global session_state
+    with session_lock:
+        session_state = {
+            "active": False,
+            "coyote_pulse_pending": False,
+            "created_at": None,
+            "decision_hold_sec": 0,
+            "esp_locked": False,
+            "head_thresholds": None,
+            "head_violation_count": 0,
+            "last_event": "",
+            "main_duration_sec": 0,
+            "mistress_message": "",
+            "phase": "idle",
+            "pre_wait_sec": 0,
+            "punishment_delay_sec": 0,
+            "start_time": None,
+            "total_added_sec": 0,
+        }
+        save_session()
+
+
+def load_session():
+    global session_state
+    with session_lock:
+        try:
+            with open(SESSION_FILE, "r") as f:
+                session_state = json.load(f)
+            logger.info("Loaded session state from file")
+        except FileNotFoundError:
+            logger.info("No session_state.json, creating default")
+            reset_session()
+        except Exception as e:
+            logger.error(f"Error loading session: {e}")
+            reset_session()
+
+
+def save_session():
+    with session_lock:
+        try:
+            with open(SESSION_FILE, "w") as f:
+                json.dump(session_state, f, indent=2)
+        except Exception as e:
+            logger.error(f"Error saving session: {e}")
+
+
+def ensure_session_defaults():
+    global session_state
+    if not session_state:
+        load_session()
+    defaults = {
+        "active": False,
+        "coyote_pulse_pending": False,
+        "created_at": None,
+        "decision_hold_sec": 0,
+        "esp_locked": False,
+        "head_thresholds": None,
+        "head_violation_count": 0,
+        "last_event": "",
+        "main_duration_sec": 0,
+        "mistress_message": "",
+        "phase": "idle",
+        "pre_wait_sec": 0,
+        "punishment_delay_sec": 0,
+        "start_time": None,
+        "total_added_sec": 0,
+    }
+    changed = False
+    with session_lock:
+        for k, v in defaults.items():
+            if k not in session_state:
+                session_state[k] = v
+                changed = True
+        if changed:
+            save_session()
+
+# -------------------------------------------------------------------
+# User helpers / decorators
+# -------------------------------------------------------------------
+
+def current_user():
+    uid = session.get("user_id")
+    if not uid:
+        return None
+    db = get_db()
+    cur = db.execute("SELECT * FROM users WHERE id = ?", (uid,))
+    row = cur.fetchone()
+    if row is None:
+        session.clear()
+        return None
+
+    # Check lock state
+    if row["locked_until"]:
+        try:
+            locked_until = datetime.datetime.fromisoformat(row["locked_until"])
+            if datetime.datetime.now(UTC) < locked_until:
+                # Still locked, force logout
+                session.clear()
+                return None
+            else:
+                db.execute(
+                    "UPDATE users SET locked_until = NULL, failed_login_attempts = 0 WHERE id = ?",
+                    (uid,),
+                )
+                db.commit()
+        except Exception as e:
+            logger.error(f"locked_until parse error: {e}")
+
+    return row
+
+
+def login_required(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        user = current_user()
+        if user is None:
+            nxt = request.path
+            return redirect(url_for("login", next=nxt))
+        g.user = user
+        return view(*args, **kwargs)
+    return wrapper
+
+
+def admin_required(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        user = current_user()
+        if user is None or not user["is_admin"]:
+            return redirect(url_for("index"))
+        g.user = user
+        return view(*args, **kwargs)
+    return wrapper
+
+
+def super_admin_required(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        user = current_user()
+        if user is None or not user["is_super_admin"]:
+            return redirect(url_for("index"))
+        g.user = user
+        return view(*args, **kwargs)
+    return wrapper
+
+
+@app.before_request
+def before_every_request():
+    g.user = current_user()
+    if request.endpoint != "static":
+        init_db()
+        ensure_session_defaults()
+
+# -------------------------------------------------------------------
+# ESP32 helpers
+# -------------------------------------------------------------------
+
+def _esp32_call(path, params=None):
+    base = str(config.get("esp32_url") or "").rstrip("/")
+    if not base:
+        logger.info("ESP32 not configured; skipping call.")
+        return False
+    url = base + path
+    try:
+        r = requests.get(url, params=params, timeout=ESP32_TIMEOUT)
+        if r.status_code == 200:
+            logger.info(f"ESP32 OK: {url}")
+            return True
+        else:
+            logger.error(f"ESP32 error {r.status_code}: {url}")
+            return False
+    except Exception as e:
+        logger.error(f"ESP32 exception: {e}")
+        return False
+
+
+def esp32_lock():
+    return _esp32_call("/lock")
+
+
+def esp32_unlock():
+    secs = int(config.get("unlock_pulse_sec") or 30)
+    return _esp32_call("/unlock", params={"secs": secs})
+
+# -------------------------------------------------------------------
+# User lookups
+# -------------------------------------------------------------------
+
+def get_user_by_login(login_value):
+    db = get_db()
+    cur = db.execute(
+        "SELECT * FROM users WHERE username = ? OR email = ?",
+        (login_value, login_value),
+    )
+    return cur.fetchone()
+
+
+def get_user_by_id(uid):
+    db = get_db()
+    cur = db.execute("SELECT * FROM users WHERE id = ?", (uid,))
+    return cur.fetchone()
+
+# -------------------------------------------------------------------
+# Auth routes
+# -------------------------------------------------------------------
+
+@app.route("/signup", methods=["GET", "POST"])
+def signup():
+    if request.method == "POST":
+        username = (request.form.get("username") or "").strip()
+        email = (request.form.get("email") or "").strip().lower()
+        password = request.form.get("password") or ""
+        password2 = request.form.get("password2") or ""
+        role = (request.form.get("role") or "sub").strip().lower()
+
+        if not username or not email or not password:
+            error = "Please fill in all fields."
+            return render_template(
+                "signup.html",
+                error=error,
+                username=username,
+                email=email,
+                role=role,
+            )
+
+        if not is_valid_username(username):
+            error = "Username must be 3–30 characters, letters/numbers/_/- only."
+            return render_template(
+                "signup.html",
+                error=error,
+                username=username,
+                email=email,
+                role=role,
+            )
+
+        if not is_valid_email(email):
+            error = "Please enter a valid email."
+            return render_template(
+                "signup.html",
+                error=error,
+                username=username,
+                email=email,
+                role=role,
+            )
+
+        ok_pw, msg = is_strong_password(password)
+        if not ok_pw:
+            return render_template(
+                "signup.html",
+                error=msg,
+                username=username,
+                email=email,
+                role=role,
+            )
+
+        if password != password2:
+            error = "Passwords do not match."
+            return render_template(
+                "signup.html",
+                error=error,
+                username=username,
+                email=email,
+                role=role,
+            )
+
+        if role not in ("sub", "master", "mistress"):
+            role = "sub"
+
+        db = get_db()
+        now = datetime.datetime.now(UTC).isoformat()
+        pw_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode(
+            "utf-8"
+        )
+
+        try:
+            db.execute(
+                """
+                INSERT INTO users (
+                    username, email, password_hash, role,
+                    is_admin, is_super_admin,
+                    created_at, password_changed_at, profile_complete
+                )
+                VALUES (?, ?, ?, ?, 0, 0, ?, ?, 0)
+                """,
+                (username, email, pw_hash, role, now, now),
+            )
+            db.commit()
+            logger.info(f"New user registered: {username}")
+        except sqlite3.IntegrityError:
+            error = "Username or email already in use."
+            return render_template(
+                "signup.html",
+                error=error,
+                username=username,
+                email=email,
+                role=role,
+            )
+
+        return redirect(url_for("login"))
+
+    return render_template("signup.html")
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        login_value = (request.form.get("username") or "").strip()
+        password = request.form.get("password") or ""
+        error = None
+
+        row = get_user_by_login(login_value)
+        if row is None:
+            error = "Invalid username/email or password."
+        else:
+            # Check account lock
+            if row["locked_until"]:
+                try:
+                    locked_until = datetime.datetime.fromisoformat(row["locked_until"])
+                    now = datetime.datetime.now(UTC)
+                    if now < locked_until:
+                        minutes_left = int(
+                            (locked_until - now).total_seconds() / 60
+                        )
+                        error = (
+                            f"Account locked due to failed logins. "
+                            f"Try again in {minutes_left} minutes."
+                        )
+                        return render_template(
+                            "login.html",
+                            error=error,
+                            username=login_value,
+                        )
+                except Exception as e:
+                    logger.error(f"locked_until parse error: {e}")
+
+            pw_hash = row["password_hash"]
+            try:
+                ok = bcrypt.checkpw(password.encode("utf-8"), pw_hash.encode("utf-8"))
+            except Exception as e:
+                logger.error(f"bcrypt error: {e}")
+                ok = False
+
+            if not ok:
+                db = get_db()
+                failed = (row["failed_login_attempts"] or 0) + 1
+                if failed >= 5:
+                    locked_until = (
+                        datetime.datetime.now(UTC)
+                        + datetime.timedelta(minutes=30)
+                    ).isoformat()
+                    db.execute(
+                        "UPDATE users "
+                        "SET failed_login_attempts = ?, locked_until = ? "
+                        "WHERE id = ?",
+                        (failed, locked_until, row["id"]),
+                    )
+                    db.commit()
+                    error = "Too many failed attempts. Account locked for 30 minutes."
+                else:
+                    db.execute(
+                        "UPDATE users SET failed_login_attempts = ? WHERE id = ?",
+                        (failed, row["id"]),
+                    )
+                    db.commit()
+                    remaining = 5 - failed
+                    error = (
+                        f"Invalid username/email or password. "
+                        f"({remaining} attempts remaining)"
+                    )
+
+        if error:
+            return render_template("login.html", error=error, username=login_value)
+
+        # Successful login – reset lock counters
+        db = get_db()
+        db.execute(
+            "UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?",
+            (row["id"],),
+        )
+
+        # Super admin override for support@flicky.uk
+        is_admin = row["is_admin"]
+        is_super_admin = row["is_super_admin"]
+        email = row["email"]
+        if email == "support@flicky.uk":
+            is_admin = 1
+            is_super_admin = 1
+
+        session.clear()
+        session.permanent = True
+        session["user_id"] = row["id"]
+        session["username"] = row["username"]
+        session["email"] = email
+        session["is_admin"] = int(is_admin or 0)
+        session["is_super_admin"] = int(is_super_admin or 0)
+
+        now = datetime.datetime.now(UTC).isoformat()
+        db.execute(
+            "UPDATE users SET last_login_at = ? WHERE id = ?",
+            (now, row["id"]),
+        )
+        db.commit()
+
+        logger.info(f"User logged in: {row['username']}")
+
+        next_url = request.args.get("next") or url_for("index")
+        return redirect(next_url)
+
+    return render_template("login.html")
+
+
+@app.route("/logout")
+def logout():
+    if g.get("user"):
+        logger.info(f"User logged out: {g.user['username']}")
+    session.clear()
+    return redirect(url_for("login"))
+
+# -------------------------------------------------------------------
+# Profile
+# -------------------------------------------------------------------
+
+@app.route("/profile", methods=["GET", "POST"])
+@login_required
+def profile_page():
+    user = current_user()
+    db = get_db()
+    message = None
+    error = None
+
+    if request.method == "POST":
+        action = request.form.get("action") or ""
+
+        if action == "change_password":
+            current_pw = request.form.get("current_password") or ""
+            new_pw = request.form.get("new_password") or ""
+            new_pw2 = request.form.get("new_password2") or ""
+
+            pw_hash = user["password_hash"]
+            if not bcrypt.checkpw(current_pw.encode("utf-8"), pw_hash.encode("utf-8")):
+                error = "Current password is incorrect."
+            else:
+                ok_pw, msg = is_strong_password(new_pw)
+                if not ok_pw:
+                    error = msg
+                elif new_pw != new_pw2:
+                    error = "New passwords do not match."
+                else:
+                    new_hash = bcrypt.hashpw(
+                        new_pw.encode("utf-8"), bcrypt.gensalt()
+                    ).decode("utf-8")
+                    now = datetime.datetime.now(UTC).isoformat()
+                    db.execute(
+                        "UPDATE users SET password_hash = ?, password_changed_at = ? WHERE id = ?",
+                        (new_hash, now, user["id"]),
+                    )
+                    db.commit()
+                    user = get_user_by_id(user["id"])
+                    message = "Password updated."
+                    logger.info(f"Password changed for user: {user['username']}")
+
+        else:
+            # Profile fields
+            location = (request.form.get("location") or "").strip()
+            timezone = (request.form.get("timezone") or "").strip()
+            role = (request.form.get("role") or user["role"]).strip().lower()
+
+            if role not in ("sub", "master", "mistress"):
+                role = user["role"]
+
+            avatar_file = request.files.get("avatar")
+            avatar_filename = user["avatar_filename"]
+
+            if avatar_file and avatar_file.filename:
+                # Size check
+                avatar_file.seek(0, os.SEEK_END)
+                size = avatar_file.tell()
+                avatar_file.seek(0)
+                if size > AVATAR_MAX_SIZE:
+                    error = "Avatar must be under 5MB."
+                else:
+                    ext = os.path.splitext(avatar_file.filename)[1].lower()
+                    if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+                        error = "Unsupported avatar format (use JPG, PNG, WebP)."
+                    else:
+                        try:
+                            img = Image.open(avatar_file.stream)
+                            img.verify()
+                            avatar_file.stream.seek(0)
+
+                            img = Image.open(avatar_file.stream)
+                            img = img.convert("RGB")
+                            img.thumbnail(AVATAR_DIMENSIONS)
+
+                            final_name = f"user_{user['id']}.jpg"
+                            final_path = os.path.join(AVATAR_DIR, final_name)
+                            img.save(final_path, format="JPEG", quality=AVATAR_QUALITY)
+                            avatar_filename = final_name
+                            logger.info(f"Avatar updated for user: {user['username']}")
+                        except Exception as e:
+                            logger.error(f"Avatar processing error: {e}")
+                            error = "Failed to process avatar image."
+
+            if not error:
+                db.execute(
+                    """
+                    UPDATE users
+                    SET location = ?, timezone = ?, role = ?,
+                        avatar_filename = ?, profile_complete = 1
+                    WHERE id = ?
+                    """,
+                    (location, timezone, role, avatar_filename, user["id"]),
+                )
+                db.commit()
+                user = get_user_by_id(user["id"])
+                message = "Profile updated."
+
+    return render_template("profile.html", user=user, message=message, error=error)
+
+# -------------------------------------------------------------------
+# Admin
+# -------------------------------------------------------------------
+
+@app.route("/admin/users")
+@admin_required
+def admin_users():
+    db = get_db()
+    cur = db.execute(
+        "SELECT id, username, email, role, is_admin, is_super_admin, mfa_enabled "
+        "FROM users ORDER BY id"
+    )
+    users = cur.fetchall()
+    return render_template("admin_users.html", users=users)
+
+
+@app.route("/admin/users/<int:uid>", methods=["POST"])
+@admin_required
+def admin_update_user(uid):
+    db = get_db()
+    acting = current_user()
+    user = get_user_by_id(uid)
+    if user is None:
+        return redirect(url_for("admin_users"))
+
+    is_support = user["email"] == "support@flicky.uk"
+
+    new_role = (request.form.get("role") or user["role"]).strip().lower()
+    new_is_admin = 1 if request.form.get("is_admin") == "on" else 0
+    new_is_super = 1 if request.form.get("is_super_admin") == "on" else 0
+    new_mfa = 1 if request.form.get("mfa_enabled") == "on" else 0
+
+    if new_role not in ("sub", "master", "mistress"):
+        new_role = user["role"]
+
+    if is_support:
+        new_is_admin = 1
+        new_is_super = 1
+
+    if not acting["is_super_admin"]:
+        new_is_super = user["is_super_admin"]
+
+    db.execute(
+        """
+        UPDATE users
+        SET role = ?, is_admin = ?, is_super_admin = ?, mfa_enabled = ?
+        WHERE id = ?
+        """,
+        (new_role, new_is_admin, new_is_super, new_mfa, uid),
+    )
+    db.commit()
+    logger.info(f"User updated by admin: {user['username']}")
+    return redirect(url_for("admin_users"))
+
+# -------------------------------------------------------------------
+# Settings + ESP32 test
+# -------------------------------------------------------------------
+
+@app.route("/settings", methods=["GET", "POST"])
+@login_required
+def settings_page():
+    global config
+    message = None
+    if request.method == "POST":
+        esp32_url = (request.form.get("esp32_url") or "").strip()
+        unlock_pulse_sec = int(request.form.get("unlock_pulse_sec") or "30")
+        config["esp32_url"] = esp32_url
+        config["unlock_pulse_sec"] = unlock_pulse_sec
+        save_config(config)
+        message = "Settings saved."
+        logger.info(f"Settings updated by: {g.user['username']}")
+    return render_template("settings.html", config=config, message=message)
+
+
+@app.route("/config")
+@login_required
+def config_json():
+    return jsonify(config)
+
+
+@app.route("/test_lock", methods=["POST"])
+@login_required
+def test_lock_route():
+    ok = esp32_lock()
+    logger.info(f"Test lock called by: {g.user['username']}")
+    return jsonify({"ok": bool(ok)})
+
+
+@app.route("/test_unlock", methods=["POST"])
+@login_required
+def test_unlock_route():
+    ok = esp32_unlock()
+    logger.info(f"Test unlock called by: {g.user['username']}")
+    return jsonify({"ok": bool(ok)})
+
+# -------------------------------------------------------------------
+# Session engine
+# -------------------------------------------------------------------
+
+def compute_phase(elapsed, pre, hold, main, punish, extra):
+    total = pre + hold + main + punish + extra
+    if total <= 0:
+        return "idle", 0, 0
+
+    remaining = max(0, total - elapsed)
+    t = elapsed
+
+    if t < pre:
+        phase = "pre_wait"
+        phase_total = pre
+        phase_elapsed = t
+    else:
+        t -= pre
+        if t < hold:
+            phase = "decision_hold"
+            phase_total = hold
+            phase_elapsed = t
+        else:
+            t -= hold
+            if t < main:
+                phase = "main"
+                phase_total = main
+                phase_elapsed = t
+            else:
+                t -= main
+                if t < punish:
+                    phase = "punishment"
+                    phase_total = punish
+                    phase_elapsed = t
+                else:
+                    phase = "complete"
+                    phase_total = 0
+                    phase_elapsed = 0
+                    remaining = 0
+
+    phase_remaining = max(0, phase_total - phase_elapsed)
+    return phase, phase_remaining, remaining
+
+
+@app.route("/session/start", methods=["POST"])
+@login_required
+def session_start():
+    global session_state
+    ensure_session_defaults()
+
+    data = request.get_json(silent=True) or {}
+
+    def _get_min(key, default):
+        try:
+            return max(0, int(data.get(key, default)))
+        except Exception:
+            return default
+
+    pre_min = _get_min("pre_wait_min", 5)
+    hold_min = _get_min("decision_hold_min", 15)
+    punish_min = _get_min("punishment_delay_min", 0)
+    main_min_min = _get_min("main_min_min", 30)
+    main_max_min = _get_min("main_max_min", 120)
+
+    if main_max_min < main_min_min:
+        main_max_min = main_min_min
+
+    pre_sec = pre_min * 60
+    hold_sec = hold_min * 60
+    punish_sec = punish_min * 60
+    main_min_sec = main_min_min * 60
+    main_max_sec = main_max_min * 60
+
+    main_duration_sec = random.randint(main_min_sec, main_max_sec)
+    now = datetime.datetime.now(UTC).isoformat()
+
+    if pre_sec > 0:
+        phase = "pre_wait"
+    elif hold_sec > 0:
+        phase = "decision_hold"
+    else:
+        phase = "main"
+
+    with session_lock:
+        session_state.update(
+            {
+                "active": True,
+                "created_at": now,
+                "start_time": now,
+                "pre_wait_sec": pre_sec,
+                "decision_hold_sec": hold_sec,
+                "punishment_delay_sec": punish_sec,
+                "main_duration_sec": main_duration_sec,
+                "phase": phase,
+                "mistress_message": "Session started.",
+                "last_event": "session_start",
+            }
+        )
+        save_session()
+
+    logger.info(f"Session started by: {g.user['username']}")
+    return jsonify({"ok": True, "phase": phase})
+
+
+@app.route("/session/state")
+@login_required
+def session_state_route():
+    global session_state
+    ensure_session_defaults()
+
+    start_s = session_state.get("start_time")
+    if not start_s or not session_state.get("active"):
+        return jsonify(
+            {
+                "phase": "idle",
+                "phase_remaining_sec": 0,
+                "total_remaining_sec": 0,
+                "head_violations": int(session_state.get("head_violation_count") or 0),
+                "mistress_message": session_state.get("mistress_message") or "",
+                "active": False,
+            }
+        )
+
+    try:
+        # stored as ISO; ensure tz-aware
+        if start_s.endswith("Z"):
+            start_dt = datetime.datetime.fromisoformat(start_s.replace("Z", "+00:00"))
+        else:
+            start_dt = datetime.datetime.fromisoformat(start_s)
+    except Exception as e:
+        logger.error(f"Failed to parse start_time: {e}")
+        reset_session()
+        ensure_session_defaults()
+        return jsonify(
+            {
+                "phase": "idle",
+                "phase_remaining_sec": 0,
+                "total_remaining_sec": 0,
+                "head_violations": 0,
+                "mistress_message": "",
+                "active": False,
+            }
+        )
+
+    now = datetime.datetime.now(UTC)
+    elapsed = int((now - start_dt).total_seconds())
+    if elapsed < 0:
+        elapsed = 0
+
+    pre = int(session_state.get("pre_wait_sec") or 0)
+    hold = int(session_state.get("decision_hold_sec") or 0)
+    main = int(session_state.get("main_duration_sec") or 0)
+    punish = int(session_state.get("punishment_delay_sec") or 0)
+    extra = int(session_state.get("total_added_sec") or 0)
+
+    phase, phase_remaining, total_remaining = compute_phase(
+        elapsed, pre, hold, main, punish, extra
+    )
+
+    if phase == "complete":
+        with session_lock:
+            session_state["active"] = False
+            session_state["phase"] = "complete"
+            session_state["mistress_message"] = "Session complete."
+            save_session()
+        # Optionally call esp32_unlock() here if you want auto-unlock
+
+    with session_lock:
+        session_state["phase"] = phase
+        save_session()
+
+    return jsonify(
+        {
+            "phase": phase,
+            "phase_remaining_sec": int(phase_remaining),
+            "total_remaining_sec": int(total_remaining),
+            "head_violations": int(session_state.get("head_violation_count") or 0),
+            "mistress_message": session_state.get("mistress_message") or "",
+            "active": bool(session_state.get("active")),
+        }
+    )
+
+
+@app.route("/session/reset", methods=["POST"])
+@login_required
+def session_reset_route():
+    reset_session()
+    ensure_session_defaults()
+    logger.info(f"Session reset by: {g.user['username']}")
+    return jsonify({"ok": True})
+
+# -------------------------------------------------------------------
+# Frontend routes
+# -------------------------------------------------------------------
+
+@app.route("/")
+@login_required
+def index():
+    return render_template("index.html")
+
+
+@app.route("/videos")
+@login_required
+def videos():
+    return render_template("videos.html")
+
+
+@app.route("/bridge")
+@login_required
+def bridge():
+    return render_template("bridge.html")
+
+
+@app.route("/focus")
+@login_required
+def focus():
+    return render_template("focus.html")
+
+
+@app.route("/voice")
+@login_required
+def voice():
+    return render_template("voice.html")
+
+# -------------------------------------------------------------------
+# Main
+# -------------------------------------------------------------------
+
+if __name__ == "__main__":
+    with app.app_context():
+        init_db()
+        load_session()
+    app.run(host="0.0.0.0", port=8080)

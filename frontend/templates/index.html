@@ -1,0 +1,133 @@
+{% extends "base.html" %}
+{% block title %}Session{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Session</h1>
+    <p class="page-subtitle">Configure your timings and let Nexus handle the rest</p>
+  </div>
+</div>
+
+<div class="session-grid">
+  <div class="card session-card">
+    <h2 class="card-title">Session control</h2>
+    <form id="session-form" class="session-form">
+      <div class="form-row">
+        <label class="form-label" for="pre_wait_min">Pre-wait (min)</label>
+        <input type="number" id="pre_wait_min" class="input" min="0" step="5" value="5">
+      </div>
+      <div class="form-row">
+        <label class="form-label" for="decision_hold_min">Decision hold (min)</label>
+        <input type="number" id="decision_hold_min" class="input" min="0" step="5" value="15">
+      </div>
+      <div class="form-row">
+        <label class="form-label" for="punishment_delay_min">Punishment delay (min)</label>
+        <input type="number" id="punishment_delay_min" class="input" min="0" step="5" value="0">
+      </div>
+      <div class="form-row">
+        <label class="form-label">Main duration range (min)</label>
+        <div class="session-range">
+          <input type="number" id="main_min_min" class="input" min="5" step="5" value="30">
+          <span class="range-separator">to</span>
+          <input type="number" id="main_max_min" class="input" min="5" step="5" value="120">
+        </div>
+      </div>
+      <div class="button-row">
+        <button type="submit" class="btn btn-primary">Start session</button>
+      </div>
+    </form>
+    <div class="button-row" style="margin-top: 12px;">
+      <button type="button" id="btn-abort" class="btn btn-danger" onclick="abortSession()">Abort session</button>
+    </div>
+  </div>
+
+  <div class="card session-card">
+    <h2 class="card-title">Current status</h2>
+    <dl class="status-list">
+      <div class="status-row">
+        <dt>Phase</dt>
+        <dd id="st-phase">idle</dd>
+      </div>
+      <div class="status-row">
+        <dt>Time remaining (this phase)</dt>
+        <dd id="st-phase-remaining">0:00</dd>
+      </div>
+      <div class="status-row">
+        <dt>Total remaining</dt>
+        <dd id="st-total-remaining">0:00</dd>
+      </div>
+    </dl>
+  </div>
+</div>
+
+<script>
+function formatSeconds(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  if (h > 0) return h + ":" + mm + ":" + ss;
+  return m + ":" + ss;
+}
+
+async function fetchSessionState() {
+  try {
+    const res = await fetch("/session/state", {credentials: 'same-origin'});
+    if (!res.ok) return;
+    const data = await res.json();
+    document.getElementById("st-phase").textContent = data.phase || "idle";
+    document.getElementById("st-phase-remaining").textContent = formatSeconds(data.phase_remaining_sec);
+    document.getElementById("st-total-remaining").textContent = formatSeconds(data.total_remaining_sec);
+  } catch (e) {
+    console.error("State error:", e);
+  }
+}
+
+document.getElementById('session-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const btn = e.target.querySelector('button[type="submit"]');
+  btn.disabled = true;
+  
+  const res = await fetch('/session/start', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    credentials: 'same-origin',
+    body: JSON.stringify({
+      pre_wait_min: parseInt(document.getElementById('pre_wait_min').value),
+      decision_hold_min: parseInt(document.getElementById('decision_hold_min').value),
+      punishment_delay_min: parseInt(document.getElementById('punishment_delay_min').value),
+      main_min_min: parseInt(document.getElementById('main_min_min').value),
+      main_max_min: parseInt(document.getElementById('main_max_min').value)
+    })
+  });
+  
+  btn.disabled = false;
+  if (res.ok) {
+    fetchSessionState();
+  } else {
+    alert('Failed to start session');
+  }
+};
+
+async function abortSession() {
+  if (confirm('Are you sure you want to abort the session?')) {
+    try {
+      const res = await fetch('/session/reset', {method: 'POST', credentials: 'same-origin'});
+      if (!res.ok) {
+        alert('Failed to abort session: ' + res.status);
+      }
+      fetchSessionState();
+    } catch (e) {
+      console.error('Abort error:', e);
+      alert('Error aborting session');
+    }
+  }
+}
+
+setInterval(fetchSessionState, 3000);
+fetchSessionState();
+</script>
+{% endblock %}

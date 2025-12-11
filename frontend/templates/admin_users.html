@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}Admin – Users{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1>Users</h1>
+    <p class="page-subtitle">Manage roles and admin access.</p>
+  </div>
+</div>
+
+<div class="card">
+  <table class="table">
+    <thead>
+      <tr>
+        <th>ID</th>
+        <th>Username</th>
+        <th>Email</th>
+        <th>Role</th>
+        <th>Admin</th>
+        <th>Super admin</th>
+        <th>MFA</th>
+        <th>Save</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for u in users %}
+        <tr>
+          <td>{{ u.id }}</td>
+          <td>{{ u.username }}</td>
+          <td>{{ u.email }}</td>
+          <td>
+            <form method="post" action="{{ url_for('admin_update_user', uid=u.id) }}">
+              <select name="role">
+                <option value="sub" {% if u.role == 'sub' %}selected{% endif %}>Sub</option>
+                <option value="master" {% if u.role == 'master' %}selected{% endif %}>Master</option>
+                <option value="mistress" {% if u.role == 'mistress' %}selected{% endif %}>Mistress</option>
+              </select>
+          </td>
+          <td>
+              <input type="checkbox" name="is_admin" {% if u.is_admin %}checked{% endif %}>
+          </td>
+          <td>
+              <input type="checkbox" name="is_super_admin" {% if u.is_super_admin %}checked{% endif %}>
+          </td>
+          <td>
+              <input type="checkbox" name="mfa_enabled" {% if u.mfa_enabled %}checked{% endif %}>
+          </td>
+          <td>
+              <button type="submit" class="btn btn-teal">Save</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

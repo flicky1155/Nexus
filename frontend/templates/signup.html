@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Sign up{% endblock %}
+
+{% block content %}
+<div class="auth-wrapper">
+  <div class="card auth-card">
+    <h1 class="auth-title">Create your Nexus account</h1>
+    <p class="page-subtitle">Choose your role and login details.</p>
+
+    {% if error %}
+      <div class="error-box">{{ error }}</div>
+    {% endif %}
+
+    <form method="post">
+      <div class="form-row">
+        <label class="form-label" for="username">Username</label>
+        <input class="input" type="text" name="username" id="username"
+               value="{{ username or '' }}" required>
+      </div>
+
+      <div class="form-row">
+        <label class="form-label" for="email">Email</label>
+        <input class="input" type="email" name="email" id="email"
+               value="{{ email or '' }}" required>
+      </div>
+
+      <div class="form-row">
+        <label class="form-label" for="role">Role</label>
+        <select name="role" id="role">
+          <option value="sub" {% if role == 'sub' %}selected{% endif %}>Sub</option>
+          <option value="master" {% if role == 'master' %}selected{% endif %}>Master</option>
+          <option value="mistress" {% if role == 'mistress' %}selected{% endif %}>Mistress</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <label class="form-label" for="password">Password</label>
+        <input class="input" type="password" name="password" id="password" required>
+      </div>
+
+      <div class="form-row">
+        <label class="form-label" for="password2">Confirm password</label>
+        <input class="input" type="password" name="password2" id="password2" required>
+      </div>
+
+      <div class="button-row">
+        <button type="submit" class="btn btn-primary">Sign up</button>
+        <a href="{{ url_for('login') }}" class="btn btn-ghost">Back to login</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
